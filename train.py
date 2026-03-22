@@ -28,6 +28,12 @@ from instance_loss import InstanceLoss
 from ODFA import ODFA
 from utils import save_network
 version =  torch.__version__
+
+try:
+    from apex.optimizers import FusedSGD
+except ImportError:
+    FusedSGD = None
+
 from pytorch_metric_learning import losses, miners #pip install pytorch-metric-learning
 
 ######################################################################
@@ -49,6 +55,7 @@ parser.add_argument('--weight_decay', default=5e-4, type=float, help='Weight dec
 parser.add_argument('--total_epoch', default=60, type=int, help='total training epoch')
 parser.add_argument('--fp16', action='store_true', help='use float16 instead of float32, which will save about 50%% memory' )
 parser.add_argument('--bf16', action='store_true', help='use bfloat16 instead of float32, which will save about 50%% memory' )
+parser.add_argument('--compile', action='store_true', help='use torch.compile to optimize model for better throughput (requires PyTorch 2.0+)' )
 parser.add_argument('--cosine', action='store_true', help='use cosine lrRate' )
 parser.add_argument('--FSGD', action='store_true', help='use fused sgd, which will speed up trainig slightly. apex is needed.' )
 parser.add_argument('--wa', action='store_true', help='use weight average' )
@@ -89,10 +96,13 @@ if opt.DG:
 
 fp16 = opt.fp16
 bf16 = opt.bf16
+use_amp = fp16 or bf16
 if fp16:
-    dtype16 = torch.float16
+    amp_dtype = torch.float16
 elif bf16:
-    dtype16 = torch.bfloat16
+    amp_dtype = torch.bfloat16
+else:
+    amp_dtype = torch.float32
 
 data_dir = opt.data_dir
 name = opt.name
@@ -221,7 +231,7 @@ def fliplr(img):
     img_flip = img.index_select(3,inv_idx)
     return img_flip
 
-def train_model(model, criterion, optimizer, scheduler, scaler, num_epochs=25):
+def train_model(model, criterion, optimizer, scheduler, num_epochs=25, scaler=None):
     since = time.time()
 
     #best_model_wts = model.state_dict()
@@ -229,6 +239,13 @@ def train_model(model, criterion, optimizer, scheduler, scaler, num_epochs=25):
     wa_flag = opt.wa
     warm_up = 0.1 # We start from the 0.1*lrRate
     warm_iteration = round(dataset_sizes['train']/opt.batchsize)*opt.warm_epoch # first 5 epoch
+    use_amp = opt.fp16 or opt.bf16
+    if opt.fp16:
+        amp_dtype = torch.float16
+    elif opt.bf16:
+        amp_dtype = torch.bfloat16
+    else:
+        amp_dtype = torch.float32
     if opt.PCB:
         embedding_size = model.classifier0.linear_num
     else:
@@ -297,16 +314,25 @@ def train_model(model, criterion, optimizer, scheduler, scaler, num_epochs=25):
                 # forward
                 if phase == 'val':
                     with torch.no_grad():
-                        outputs = model(inputs)
-                elif opt.bf16 or opt.fp16:
-                    with torch.amp.autocast(device_type='cuda',dtype=dtype16):
+                        if use_amp:
+                            with torch.cuda.amp.autocast(dtype=amp_dtype):
+                                outputs = model(inputs)
+                        else:
+                            outputs = model(inputs)
+                elif use_amp:
+                    with torch.cuda.amp.autocast(dtype=amp_dtype):
                         outputs = model(inputs)
                 else:
                     outputs = model(inputs)
 
                 if opt.adv>0 and iter%opt.aiter==0: 
-                    inputs_adv = ODFA(model, inputs)
-                    outputs_adv = model(inputs_adv)
+                    if use_amp:
+                        with torch.cuda.amp.autocast(dtype=amp_dtype):
+                            inputs_adv = ODFA(model, inputs)
+                            outputs_adv = model(inputs_adv)
+                    else:
+                        inputs_adv = ODFA(model, inputs)
+                        outputs_adv = model(inputs_adv)
 
                 sm = nn.Softmax(dim=1)
                 log_sm = nn.LogSoftmax(dim=1)
@@ -374,8 +400,8 @@ def train_model(model, criterion, optimizer, scheduler, scaler, num_epochs=25):
                     inputs1 = inputs1.cuda().detach()
                     inputs2 = inputs2.cuda().detach()
                     # use memory in vivo loss (https://arxiv.org/abs/1912.11164)
-                    if bf16 or fp16:
-                        with torch.amp.autocast(device_type='cuda', dtype=dtype16):
+                    if use_amp:
+                        with torch.cuda.amp.autocast(dtype=amp_dtype):
                             outputs1 = model(inputs1)
                     else:
                         outputs1 = model(inputs1)
@@ -411,9 +437,9 @@ def train_model(model, criterion, optimizer, scheduler, scaler, num_epochs=25):
                     print(loss, warm_up)
 
                 if phase == 'train':
-                    if bf16 or fp16: # we use optimier to backward loss
+                    if use_amp and scaler is not None:
                         scaler.scale(loss).backward()
-                        scaler.step(optimizer) # a safety optimizer.step()
+                        scaler.step(optimizer)
                         scaler.update()
                     else:
                         loss.backward()
@@ -542,15 +568,24 @@ print(model)
 # model to gpu
 model = model.cuda()
 
-optim_name = optim.SGD #apex.optimizers.FusedSGD
-if opt.FSGD: # apex is needed
+optim_name = optim.SGD
+if opt.FSGD and FusedSGD is not None:
     optim_name = FusedSGD
+elif opt.FSGD:
+    print("FusedSGD not available, falling back to standard SGD")
 
-#if torch.cuda.get_device_capability()[0]>6 and len(opt.gpu_ids)==1 and int(version[0])>1: # should be >=7 and one gpu
-    #torch.set_float32_matmul_precision('high')
-    #print("Compiling model... The first epoch may be slow, which is expected!")
-    # https://huggingface.co/docs/diffusers/main/en/optimization/torch2.0
-    #model = torch.compile(model, mode="reduce-overhead", dynamic = True) # pytorch 2.0
+use_amp = opt.fp16 or opt.bf16
+if opt.fp16:
+    amp_dtype = torch.float16
+elif opt.bf16:
+    amp_dtype = torch.bfloat16
+else:
+    amp_dtype = torch.float32
+
+if opt.compile and int(version.split('.')[0]) >= 2:
+    torch.set_float32_matmul_precision('high')
+    print("Compiling model with torch.compile... The first epoch may be slow, which is expected!")
+    model = torch.compile(model, dynamic=True)
 
 if len(opt.gpu_ids)>1:
     model = torch.nn.DataParallel(model, device_ids=opt.gpu_ids) 
@@ -630,6 +665,6 @@ with open('%s/opts.yaml'%dir_name,'w') as fp:
 
 criterion = nn.CrossEntropyLoss()
 
-scaler = torch.cuda.amp.GradScaler()
+scaler = torch.cuda.amp.GradScaler() if use_amp else None
 model = train_model(model, criterion, optimizer_ft, exp_lr_scheduler,
-                       scaler, num_epochs=opt.total_epoch)
+                       num_epochs=opt.total_epoch, scaler=scaler)
