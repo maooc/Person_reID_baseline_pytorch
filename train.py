@@ -52,6 +52,7 @@ parser.add_argument('--bf16', action='store_true', help='use bfloat16 instead of
 parser.add_argument('--cosine', action='store_true', help='use cosine lrRate' )
 parser.add_argument('--FSGD', action='store_true', help='use fused sgd, which will speed up trainig slightly. apex is needed.' )
 parser.add_argument('--wa', action='store_true', help='use weight average' )
+parser.add_argument('--compile', action='store_true', help='use torch.compile to speed up training' )
 # backbone
 parser.add_argument('--linear_num', default=512, type=int, help='feature dimension: 512 or default or 0 (linear=False)')
 parser.add_argument('--stride', default=2, type=int, help='stride')
@@ -89,10 +90,11 @@ if opt.DG:
 
 fp16 = opt.fp16
 bf16 = opt.bf16
+use_amp = fp16 or bf16
 if fp16:
-    dtype16 = torch.float16
+    amp_dtype = torch.float16
 elif bf16:
-    dtype16 = torch.bfloat16
+    amp_dtype = torch.bfloat16
 
 data_dir = opt.data_dir
 name = opt.name
@@ -298,8 +300,8 @@ def train_model(model, criterion, optimizer, scheduler, scaler, num_epochs=25):
                 if phase == 'val':
                     with torch.no_grad():
                         outputs = model(inputs)
-                elif opt.bf16 or opt.fp16:
-                    with torch.amp.autocast(device_type='cuda',dtype=dtype16):
+                elif use_amp:
+                    with torch.cuda.amp.autocast(dtype=amp_dtype):
                         outputs = model(inputs)
                 else:
                     outputs = model(inputs)
@@ -374,8 +376,8 @@ def train_model(model, criterion, optimizer, scheduler, scaler, num_epochs=25):
                     inputs1 = inputs1.cuda().detach()
                     inputs2 = inputs2.cuda().detach()
                     # use memory in vivo loss (https://arxiv.org/abs/1912.11164)
-                    if bf16 or fp16:
-                        with torch.amp.autocast(device_type='cuda', dtype=dtype16):
+                    if use_amp:
+                        with torch.cuda.amp.autocast(dtype=amp_dtype):
                             outputs1 = model(inputs1)
                     else:
                         outputs1 = model(inputs1)
@@ -411,7 +413,7 @@ def train_model(model, criterion, optimizer, scheduler, scaler, num_epochs=25):
                     print(loss, warm_up)
 
                 if phase == 'train':
-                    if bf16 or fp16: # we use optimier to backward loss
+                    if use_amp: # we use amp to backward loss
                         scaler.scale(loss).backward()
                         scaler.step(optimizer) # a safety optimizer.step()
                         scaler.update()
@@ -546,11 +548,11 @@ optim_name = optim.SGD #apex.optimizers.FusedSGD
 if opt.FSGD: # apex is needed
     optim_name = FusedSGD
 
-#if torch.cuda.get_device_capability()[0]>6 and len(opt.gpu_ids)==1 and int(version[0])>1: # should be >=7 and one gpu
-    #torch.set_float32_matmul_precision('high')
-    #print("Compiling model... The first epoch may be slow, which is expected!")
+if opt.compile and int(version[0])>1: # pytorch 2.0+
+    torch.set_float32_matmul_precision('high')
+    print("Compiling model... The first epoch may be slow, which is expected!")
     # https://huggingface.co/docs/diffusers/main/en/optimization/torch2.0
-    #model = torch.compile(model, mode="reduce-overhead", dynamic = True) # pytorch 2.0
+    model = torch.compile(model, mode="reduce-overhead", dynamic = True) # pytorch 2.0
 
 if len(opt.gpu_ids)>1:
     model = torch.nn.DataParallel(model, device_ids=opt.gpu_ids) 
