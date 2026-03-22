@@ -49,6 +49,7 @@ parser.add_argument('--weight_decay', default=5e-4, type=float, help='Weight dec
 parser.add_argument('--total_epoch', default=60, type=int, help='total training epoch')
 parser.add_argument('--fp16', action='store_true', help='use float16 instead of float32, which will save about 50%% memory' )
 parser.add_argument('--bf16', action='store_true', help='use bfloat16 instead of float32, which will save about 50%% memory' )
+parser.add_argument('--compile', action='store_true', help='use torch.compile to speed up training' )
 parser.add_argument('--cosine', action='store_true', help='use cosine lrRate' )
 parser.add_argument('--FSGD', action='store_true', help='use fused sgd, which will speed up trainig slightly. apex is needed.' )
 parser.add_argument('--wa', action='store_true', help='use weight average' )
@@ -93,6 +94,7 @@ if fp16:
     dtype16 = torch.float16
 elif bf16:
     dtype16 = torch.bfloat16
+use_amp = fp16 or bf16
 
 data_dir = opt.data_dir
 name = opt.name
@@ -297,9 +299,13 @@ def train_model(model, criterion, optimizer, scheduler, scaler, num_epochs=25):
                 # forward
                 if phase == 'val':
                     with torch.no_grad():
-                        outputs = model(inputs)
-                elif opt.bf16 or opt.fp16:
-                    with torch.amp.autocast(device_type='cuda',dtype=dtype16):
+                        if use_amp:
+                            with torch.cuda.amp.autocast(dtype=dtype16):
+                                outputs = model(inputs)
+                        else:
+                            outputs = model(inputs)
+                elif use_amp:
+                    with torch.cuda.amp.autocast(dtype=dtype16):
                         outputs = model(inputs)
                 else:
                     outputs = model(inputs)
@@ -374,8 +380,8 @@ def train_model(model, criterion, optimizer, scheduler, scaler, num_epochs=25):
                     inputs1 = inputs1.cuda().detach()
                     inputs2 = inputs2.cuda().detach()
                     # use memory in vivo loss (https://arxiv.org/abs/1912.11164)
-                    if bf16 or fp16:
-                        with torch.amp.autocast(device_type='cuda', dtype=dtype16):
+                    if use_amp:
+                        with torch.cuda.amp.autocast(dtype=dtype16):
                             outputs1 = model(inputs1)
                     else:
                         outputs1 = model(inputs1)
@@ -411,9 +417,9 @@ def train_model(model, criterion, optimizer, scheduler, scaler, num_epochs=25):
                     print(loss, warm_up)
 
                 if phase == 'train':
-                    if bf16 or fp16: # we use optimier to backward loss
+                    if use_amp:
                         scaler.scale(loss).backward()
-                        scaler.step(optimizer) # a safety optimizer.step()
+                        scaler.step(optimizer)
                         scaler.update()
                     else:
                         loss.backward()
@@ -542,6 +548,11 @@ print(model)
 # model to gpu
 model = model.cuda()
 
+# torch.compile for speedup
+if opt.compile:
+    print("Compiling model with torch.compile... The first epoch may be slow.")
+    model = torch.compile(model, mode="reduce-overhead")
+
 optim_name = optim.SGD #apex.optimizers.FusedSGD
 if opt.FSGD: # apex is needed
     optim_name = FusedSGD
@@ -630,6 +641,7 @@ with open('%s/opts.yaml'%dir_name,'w') as fp:
 
 criterion = nn.CrossEntropyLoss()
 
-scaler = torch.cuda.amp.GradScaler()
+# Initialize GradScaler only when using AMP
+scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
 model = train_model(model, criterion, optimizer_ft, exp_lr_scheduler,
                        scaler, num_epochs=opt.total_epoch)
