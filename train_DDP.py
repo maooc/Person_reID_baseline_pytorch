@@ -29,11 +29,10 @@ from utils import save_network
 version =  torch.__version__
 #fp16
 try:
-    from apex.fp16_utils import *
-    from apex import amp
     from apex.optimizers import FusedSGD
 except ImportError: # will be 3.x series
-    print('This is not an error. If you want to use low precision, i.e., fp16, please install the apex with cuda support (https://github.com/NVIDIA/apex) and update pytorch to 1.0')
+    FusedSGD = None
+    print('This is not an error. If you want to use FusedSGD, please install the apex with cuda support (https://github.com/NVIDIA/apex)')
 
 from pytorch_metric_learning import losses, miners #pip install pytorch-metric-learning
 
@@ -57,6 +56,8 @@ parser.add_argument('--lr', default=0.05, type=float, help='learning rate')
 parser.add_argument('--weight_decay', default=5e-4, type=float, help='Weight decay. More Regularization Smaller Weight.')
 parser.add_argument('--total_epoch', default=60, type=int, help='total training epoch')
 parser.add_argument('--fp16', action='store_true', help='use float16 instead of float32, which will save about 50%% memory' )
+parser.add_argument('--bf16', action='store_true', help='use bfloat16 instead of float32, which will save about 50%% memory' )
+parser.add_argument('--compile', action='store_true', help='use torch.compile to speed up training' )
 parser.add_argument('--cosine', action='store_true', help='use cosine lrRate' )
 parser.add_argument('--FSGD', action='store_true', help='use fused sgd, which will speed up trainig slightly. apex is needed.' )
 # backbone
@@ -89,6 +90,12 @@ parser.add_argument('--aiter', default=10, type=float, help='use adv loss with i
 opt = parser.parse_args()
 
 fp16 = opt.fp16
+bf16 = opt.bf16
+if fp16:
+    dtype16 = torch.float16
+elif bf16:
+    dtype16 = torch.bfloat16
+use_amp = fp16 or bf16
 data_dir = opt.data_dir
 name = opt.name
 str_ids = opt.gpu_ids.split(',')
@@ -229,7 +236,7 @@ def fliplr(img):
     img_flip = img.index_select(3,inv_idx)
     return img_flip
 
-def train_model(model, criterion, optimizer, scheduler, num_epochs=25):
+def train_model(model, criterion, optimizer, scheduler, scaler, num_epochs=25):
     since = time.time()
 
     #best_model_wts = model.state_dict()
@@ -294,6 +301,13 @@ def train_model(model, criterion, optimizer, scheduler, num_epochs=25):
                 # forward
                 if phase == 'val':
                     with torch.no_grad():
+                        if use_amp:
+                            with torch.cuda.amp.autocast(dtype=dtype16):
+                                outputs = model(inputs)
+                        else:
+                            outputs = model(inputs)
+                elif use_amp:
+                    with torch.cuda.amp.autocast(dtype=dtype16):
                         outputs = model(inputs)
                 else:
                     outputs = model(inputs)
@@ -396,12 +410,13 @@ def train_model(model, criterion, optimizer, scheduler, num_epochs=25):
                     print(loss, warm_up)
 
                 if phase == 'train':
-                    if fp16: # we use optimier to backward loss
-                        with amp.scale_loss(loss, optimizer) as scaled_loss:
-                            scaled_loss.backward()
+                    if use_amp:
+                        scaler.scale(loss).backward()
+                        scaler.step(optimizer)
+                        scaler.update()
                     else:
                         loss.backward()
-                    optimizer.step()
+                        optimizer.step()
                 # statistics
                 if int(version[0])>0 or int(version[2]) > 3: # for the new version like 0.4.0, 0.5.0 and 1.0.0
                     running_loss += loss.item() * now_batch_size
@@ -512,8 +527,13 @@ print(model)
 # model to gpu
 model = model.cuda()
 
-optim_name = optim.SGD #apex.optimizers.FusedSGD
-if opt.FSGD: # apex is needed
+# torch.compile for speedup
+if opt.compile:
+    print("Compiling model with torch.compile... The first epoch may be slow.")
+    model = torch.compile(model, mode="reduce-overhead")
+
+optim_name = optim.SGD
+if opt.FSGD and FusedSGD is not None:
     optim_name = FusedSGD
 
 if not opt.PCB:
@@ -566,18 +586,11 @@ with open('%s/opts.yaml'%dir_name,'w') as fp:
 
 criterion = nn.CrossEntropyLoss()
 
-if fp16:
-    #model = network_to_half(model)
-    #optimizer_ft = FP16_Optimizer(optimizer_ft, static_loss_scale = 128.0)
-    model, optimizer_ft = amp.initialize(model, optimizer_ft, opt_level = "O1")
+# Initialize GradScaler for native AMP
+scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
 
-#if torch.cuda.get_device_capability()[0]>6 and len(opt.gpu_ids)==1 and int(version[0])>1: # should be >=7 and one gpu
-#    torch.set_float32_matmul_precision('high')
-#    print("Compiling model... The first epoch may be slow, which is expected!")
-    # https://huggingface.co/docs/diffusers/main/en/optimization/torch2.0
-#    model = torch.compile(model, mode="reduce-overhead", dynamic = True) # pytorch 2.0
 model = model.to(opt.local_rank)
 model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[opt.local_rank], output_device=0, find_unused_parameters=True)
 model = train_model(model, criterion, optimizer_ft, exp_lr_scheduler,
-                       num_epochs=opt.total_epoch)
+                       scaler, num_epochs=opt.total_epoch)
 
