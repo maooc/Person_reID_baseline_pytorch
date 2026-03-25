@@ -482,6 +482,130 @@ Basic Model
 }
 ```
 
+## Testing
+
+We provide comprehensive tests to verify the correctness of the codebase. The tests use synthetic data and do not require downloading large datasets.
+
+### Prerequisites for Testing
+
+```bash
+pip install pytest pytest-cov
+```
+
+### Running Unit Tests
+
+Unit tests verify individual components:
+
+```bash
+# Run all unit tests
+pytest tests/unit/ -v
+
+# Run specific test file
+pytest tests/unit/test_model_forward.py -v
+
+# Run with coverage report
+pytest tests/unit/ --cov=. --cov-report=term-missing
+```
+
+### Running Integration Tests
+
+Integration tests verify end-to-end workflows:
+
+```bash
+# Run all integration tests (may take a few minutes)
+pytest tests/integration/ -v
+
+# Run end-to-end test only
+pytest tests/integration/test_end_to_end.py -v
+
+# Run training pipeline test
+pytest tests/integration/test_training_pipeline.py::TestTrainingPipeline::test_minimal_training_epoch -v
+```
+
+### Running All Tests
+
+```bash
+# Run all tests
+pytest -v
+
+# Run all tests excluding slow ones
+pytest -v -m "not slow"
+
+# Run tests with coverage report
+pytest --cov=. --cov-report=html --cov-report=term
+```
+
+### Test Structure
+
+```
+tests/
+├── conftest.py                    # Pytest fixtures and configuration
+├── fixtures/
+│   ├── dummy_data.py              # Synthetic data generators
+│   └── model_configs.py           # Model configurations for testing
+├── unit/
+│   ├── test_data_loading.py       # Data loading and preprocessing tests
+│   ├── test_model_forward.py      # Model forward pass tests
+│   ├── test_feature_extraction.py # Feature extraction tests
+│   ├── test_distance_metrics.py   # Distance and evaluation metric tests
+│   ├── test_evaluate_modules.py   # Direct tests for evaluate.py/evaluate_gpu.py
+│   └── test_utils.py              # Utility function tests
+└── integration/
+    ├── test_training_pipeline.py  # Training workflow tests (using train.py entry)
+    └── test_end_to_end.py         # Complete workflow tests
+```
+
+### Test Coverage
+
+The tests cover:
+
+- **Data Loading**: ImageFolder loading, transformations, RandomErasing, DGFolder
+- **Model Forward Pass**: All architectures (ResNet, DenseNet, PCB, Swin, etc.)
+- **Feature Extraction**: Feature normalization, multi-scale extraction, PCB features
+- **Distance Metrics**: Cosine similarity, Euclidean distance, re-ranking, Circle Loss
+- **Evaluation**: Direct tests for evaluate.py and evaluate_gpu.py modules (CMC, mAP)
+- **Training**: 1-epoch training using train.py entry point, loss functions, model save/load
+- **End-to-End**: Complete training and evaluation pipeline
+
+### Running Specific Test Categories
+
+```bash
+# Test data loading and preprocessing
+pytest tests/unit/test_data_loading.py -v
+
+# Test model architectures
+pytest tests/unit/test_model_forward.py -v
+
+# Test feature extraction
+pytest tests/unit/test_feature_extraction.py -v
+
+# Test distance metrics and evaluation
+pytest tests/unit/test_distance_metrics.py -v
+pytest tests/unit/test_evaluate_modules.py -v
+
+# Test using train.py entry point with dummy data
+pytest tests/integration/test_training_pipeline.py::TestTrainingWithTrainScript -v
+
+# Test end-to-end workflow
+pytest tests/integration/test_end_to_end.py -v
+```
+
+### Test Configuration
+
+The `pytest.ini` file configures:
+- Test discovery patterns
+- Directory ignores (data caches, model outputs, logs, etc.)
+- Markers for test categorization (slow, integration, unit, gpu)
+- Warning filters
+
+### Notes
+
+- Tests use synthetic data generated on-the-fly (no dataset download required)
+- GPU is automatically detected and used if available
+- Some tests may be skipped if optional dependencies are not installed
+- Tests for evaluate.py/evaluate_gpu.py directly import and test the module functions
+- Integration tests call the actual train.py training entry point with dummy datasets
+
 ## Related Repos
 1. [Pedestrian Alignment Network](https://github.com/layumi/Pedestrian_Alignment) ![GitHub stars](https://img.shields.io/github/stars/layumi/Pedestrian_Alignment.svg?style=flat&label=Star)
 2. [2stream Person re-ID](https://github.com/layumi/2016_person_re-ID) ![GitHub stars](https://img.shields.io/github/stars/layumi/2016_person_re-ID.svg?style=flat&label=Star)
