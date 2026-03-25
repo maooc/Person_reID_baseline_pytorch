@@ -55,6 +55,10 @@ Share to
     * [Train](#train)
     * [Test](#test)
     * [Evaluation](#evaluation)
+* [Testing](#testing)
+    * [Run Unit Tests](#run-unit-tests)
+    * [Run Integration Tests](#run-integration-tests)
+    * [Generate Coverage Report](#generate-coverage-report)
 * [Tips for training with other datasets](#tips)
 * [How to Cite?](#citation)
 * [Related Repos](#related-repos)
@@ -420,6 +424,87 @@ python evaluate_rerank.py
 **It may take more than 10G Memory to run.** So run it on a powerful machine if possible. 
 
 It will output Rank@1, Rank@5, Rank@10 and mAP results.
+
+## Testing
+
+This project includes comprehensive test suites for validating the codebase. The tests are written using pytest and can be run locally without downloading large datasets.
+
+### Prerequisites for Testing
+
+Install the testing dependencies:
+
+```bash
+pip install pytest pytest-cov
+```
+
+### Run Unit Tests
+
+Run all unit tests:
+
+```bash
+pytest tests/ -v
+```
+
+Run specific test files:
+
+```bash
+# Test data loading and preprocessing
+pytest tests/test_data.py -v
+
+# Test model forward pass
+pytest tests/test_model.py -v
+
+# Test feature extraction and distance computation
+pytest tests/test_features.py -v
+```
+
+Run tests with specific markers:
+
+```bash
+# Skip slow tests
+pytest tests/ -v -m "not slow"
+
+# Run only integration tests
+pytest tests/ -v -m integration
+```
+
+### Run Integration Tests
+
+Run all tests including integration tests:
+
+```bash
+pytest tests/ -v --tb=short
+```
+
+The integration tests use dummy datasets generated on-the-fly, so no external data is required.
+
+### Generate Coverage Report
+
+Generate a test coverage report:
+
+```bash
+# Generate coverage report in terminal
+pytest tests/ --cov=. --cov-report=term-missing
+
+# Generate HTML coverage report
+pytest tests/ --cov=. --cov-report=html
+
+# Open the HTML report
+open htmlcov/index.html
+```
+
+### Test Structure
+
+```
+tests/
+├── conftest.py           # Pytest configuration
+├── fixtures/
+│   └── conftest.py       # Test fixtures (dummy data, models, etc.)
+├── test_data.py          # Data loading and preprocessing tests
+├── test_model.py         # Model architecture and forward pass tests
+├── test_features.py      # Feature extraction and distance computation tests
+└── test_integration.py   # End-to-end integration tests
+```
 
 ### Tips
 Notes the format of the camera id and the number of cameras.
