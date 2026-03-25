@@ -296,6 +296,93 @@ I do not optimize the hyper-parameters. You are free to tune them for better per
 | CE + Contrast + Sphere (Long) | 92.84% | 82.37% | `python train.py --warm_epoch 5 --stride 1 --erasing_p 0.5 --batchsize 24 --lr 0.06 --name warm5_s1_b24_lr6_p0.5_contrast_sphere133 --contrast --sphere --total 133 ; python test.py  --name  warm5_s1_b24_lr6_p0.5_contrast_sphere133` |
 
 
+## Testing
+
+The project now includes comprehensive pytest-based tests to ensure code quality and correctness.
+
+### Running Tests
+
+First, install the testing dependencies:
+```bash
+pip install pytest pytest-cov
+```
+
+#### Unit Tests
+Run unit tests for individual components:
+```bash
+# Run all unit tests
+python -m pytest tests/ -v
+
+# Run specific test file
+python -m pytest tests/test_data_preprocessing.py -v
+python -m pytest tests/test_model_inference.py -v
+python -m pytest tests/test_feature_extraction.py -v
+python -m pytest tests/test_distance_metrics.py -v
+```
+
+#### Integration Tests
+Run end-to-end integration tests (may take longer):
+```bash
+# Basic integration tests
+python -m pytest tests/test_integration.py -v
+
+# Direct training pipeline tests (dummy data, model training, save/load, inference)
+python -m pytest tests/test_train_direct.py -v
+
+# Full end-to-end ReID pipeline tests
+python -m pytest tests/test_integration_full.py -v
+
+# Training entry point tests (subprocess call to train.py, requires full dependencies)
+python -m pytest tests/test_train_entry.py -v
+```
+
+#### Test Coverage
+Generate test coverage report:
+```bash
+# Generate terminal report
+python -m pytest tests/ -v --cov=. --cov-report=term
+
+# Generate HTML report (viewable in browser)
+python -m pytest tests/ -v --cov=. --cov-report=html
+open htmlcov/index.html
+```
+
+#### Key Test Features
+
+**Dummy Dataset Support**
+All tests use synthetically generated dummy datasets that are compatible with PyTorch's `ImageFolder`, enabling realistic testing without requiring external dataset downloads:
+- Auto-generated class directory structures
+- Synthetic RGB images with configurable dimensions
+- Support for train/val splits
+
+**Training Pipeline Tests** (`test_integration_full.py`, `test_train_direct.py`)
+- ✅ Minimal training (1 epoch / few batches) on dummy data
+- ✅ Model checkpoint saving and reloading
+- ✅ Inference on validation data
+- ✅ Feature extraction and dimension validation
+- ✅ Feature normalization verification
+- ✅ Person re-identification matching pipeline
+
+#### Test Structure
+```
+tests/
+├── __init__.py
+├── conftest.py                  # Shared pytest fixtures
+├── patch_cuda.py                # CUDA mocking for CPU-only testing
+├── fixtures/
+│   ├── __init__.py
+│   └── data_generator.py        # Synthetic data generation for ImageFolder
+├── test_data_preprocessing.py    # Data pipeline tests
+├── test_model_inference.py       # Model forward pass tests
+├── test_feature_extraction.py    # Feature extraction tests
+├── test_distance_metrics.py      # Distance calculation and mAP tests
+├── test_integration.py           # Basic integration tests
+├── test_integration_full.py      # Full ReID pipeline tests (train -> save -> load -> infer)
+├── test_train_direct.py          # Direct training function tests
+└── test_train_entry.py          # Training entry point tests (call train.py via subprocess)
+```
+
+
 ### Model Structure
 You may learn more from `model.py`. 
 We add one linear layer(bottleneck), one batchnorm layer and relu.
